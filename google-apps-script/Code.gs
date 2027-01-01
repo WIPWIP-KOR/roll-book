@@ -1144,7 +1144,13 @@ function getMembers(callback, year, fresh) {
   }
 
   // 2. 캐시 부재 시 시트에서 로드
-  const sheet = getMemberSheet(targetYear); // 💡 연도별 시트 가져오기
+  let sheet = getMemberSheet(targetYear); // 💡 연도별 시트 가져오기
+
+  // 💡 새해가 되어 올해 회원 시트가 아직 없으면, 가장 최근 연도 명단을 자동 이월해 생성
+  // (과거/미래 연도 조회 시에는 이월하지 않도록 '오늘 기준 올해'일 때만 적용)
+  if (!sheet && targetYear === new Date().getFullYear()) {
+    sheet = ensureMemberSheetForYear(targetYear);
+  }
 
   // 시트가 없거나 데이터가 없으면 빈 배열 반환
   if (!sheet || sheet.getLastRow() <= 1) {
@@ -1483,6 +1489,47 @@ function getMemberSheetName(year) {
 function getMemberSheet(year) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     return ss.getSheetByName(getMemberSheetName(year));
+}
+
+/**
+ * 💡 새해가 되어 올해 회원 목록 시트가 아직 없을 때, 가장 최근 연도의 회원 명단(이름만)을
+ * 이어받아 자동 생성. 팀 배정은 새 시즌에 맞게 새로 해야 하므로 비워두고, 출석수는 0부터 시작.
+ */
+function ensureMemberSheetForYear(year) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(getMemberSheetName(year));
+  if (sheet) return sheet;
+
+  const prefix = SHEET_NAMES.MEMBERS + '_';
+  let prevSheet = null;
+  let prevYear = 0;
+  ss.getSheets().forEach(s => {
+    const n = s.getName();
+    if (n.indexOf(prefix) === 0) {
+      const y = parseInt(n.substring(prefix.length), 10);
+      if (!isNaN(y) && y < year && y > prevYear) {
+        prevYear = y;
+        prevSheet = s;
+      }
+    }
+  });
+
+  sheet = ss.insertSheet(getMemberSheetName(year));
+  sheet.appendRow(['이름', '상반기팀', '하반기팀', '최초등록일', '출석수']);
+
+  if (prevSheet && prevSheet.getLastRow() > 1) {
+    const data = prevSheet.getDataRange().getValues();
+    const rows = [];
+    for (let i = 1; i < data.length; i++) {
+      const name = String(data[i][0] || '').trim();
+      if (!name) continue;
+      rows.push([name, '', '', data[i][3] || '', 0]); // 팀은 새 시즌에 재배정, 출석수는 0부터
+    }
+    if (rows.length) sheet.getRange(2, 1, rows.length, 5).setValues(rows);
+    Logger.log(`${year}년 회원 시트 자동 생성: ${prevYear}년 명단 ${rows.length}명 이월`);
+  }
+
+  return sheet;
 }
 
 /**
