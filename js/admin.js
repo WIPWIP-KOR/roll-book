@@ -2275,8 +2275,16 @@ async function loadUncheckedMembers() {
     }
 }
 
+// 수동 출석: 팀 탭 상태 (일반 출석 화면과 동일한 탭+라디오 방식)
+let manualUncheckedGroups = { A: [], B: [], C: [], '': [] };
+let manualSelectedTeamTab = 'A';
+let manualSelectedName = '';
+let manualPickedTeam = ''; // 미배정 회원을 출석 처리할 때 임시로 고를 팀
+let manualTargetDate = '';
+let manualSeason = '';
+
 /**
- * 미출석자 목록 화면에 표시
+ * 미출석자 목록 화면에 표시 — 일반 출석 화면처럼 A/B/C 탭 + 가나다순 라디오 목록
  */
 function displayUncheckedMembers(members, targetDate) {
     const container = document.getElementById('uncheckedMembersList');
@@ -2286,68 +2294,135 @@ function displayUncheckedMembers(members, targetDate) {
         return;
     }
 
-    let html = '';
+    manualTargetDate = targetDate;
+    // 현재 시즌 판단 (1~6월: 상반기, 7~12월: 하반기) — 날짜 하나로 전체 회원에 공통 적용
+    const month = parseInt(targetDate.substring(5, 7));
+    manualSeason = (month >= 1 && month <= 6) ? '상반기' : '하반기';
+    const teamKey = (manualSeason === '상반기') ? 'firstHalfTeam' : 'secondHalfTeam';
 
-    members.forEach(member => {
-        const firstHalfTeam = member.firstHalfTeam || '-';
-        const secondHalfTeam = member.secondHalfTeam || '-';
-
-        // 현재 시즌 판단 (1~6월: 상반기, 7~12월: 하반기)
-        const month = parseInt(targetDate.substring(5, 7));
-        const currentSeason = (month >= 1 && month <= 6) ? '상반기' : '하반기';
-        const currentTeam = (currentSeason === '상반기') ? firstHalfTeam : secondHalfTeam;
-
-        html += `
-            <div class="member-card">
-                <div class="member-card-header">
-                    <span class="member-name">${member.name}</span>
-                </div>
-                <div class="member-teams">
-                    <span class="member-team-badge">상반기: ${firstHalfTeam}</span>
-                    <span class="member-team-badge">하반기: ${secondHalfTeam}</span>
-                </div>
-                <div class="attend-controls">
-                    <select id="team-${member.name}" class="team-select">
-                        <option value="">팀 선택</option>
-                        <option value="A" ${currentTeam === 'A' ? 'selected' : ''}>A팀</option>
-                        <option value="B" ${currentTeam === 'B' ? 'selected' : ''}>B팀</option>
-                        <option value="C" ${currentTeam === 'C' ? 'selected' : ''}>C팀</option>
-                    </select>
-                    <select id="season-${member.name}" class="season-select">
-                        <option value="상반기" ${currentSeason === '상반기' ? 'selected' : ''}>상반기</option>
-                        <option value="하반기" ${currentSeason === '하반기' ? 'selected' : ''}>하반기</option>
-                    </select>
-                    <button onclick="processManualAttend('${member.name}', '${targetDate}')">출석 처리</button>
-                </div>
-            </div>
-        `;
+    // 팀별로 분류 + 가나다순 정렬
+    const groups = { A: [], B: [], C: [], '': [] };
+    members.forEach(m => {
+        const t = String(m[teamKey] || '').trim();
+        (groups[t] ? groups[t] : groups['']).push(m);
     });
+    const byKo = (a, b) => String(a.name).localeCompare(String(b.name), 'ko');
+    ['A', 'B', 'C', ''].forEach(t => groups[t].sort(byKo));
+    manualUncheckedGroups = groups;
+
+    if (!['A', 'B', 'C', ''].includes(manualSelectedTeamTab)) manualSelectedTeamTab = 'A';
+
+    const tabLabel = t => t === '' ? `미배정(${groups[''].length})` : `${t}팀(${groups[t].length})`;
+    let html = `<div class="team-tabs" id="manualTeamTabs">`;
+    ['A', 'B', 'C', ''].forEach(t => {
+        html += `<button type="button" class="team-tab${t === manualSelectedTeamTab ? ' active' : ''}" data-team="${t}">${tabLabel(t)}</button>`;
+    });
+    html += `</div>`;
+    html += `<div id="manualMemberRadioList" class="member-radio-list"></div>`;
+    html += `<div id="manualTeamPickRow" style="display:none;margin-top:10px;align-items:center;gap:6px;"></div>`;
+    html += `<button id="manualAttendSubmitBtn" class="btn-primary" style="margin-top:14px;" disabled>출석 처리</button>`;
 
     container.innerHTML = html;
+
+    container.querySelectorAll('#manualTeamTabs .team-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+            container.querySelectorAll('#manualTeamTabs .team-tab').forEach(t => t.classList.remove('active'));
+            tab.classList.add('active');
+            manualSelectedTeamTab = tab.getAttribute('data-team');
+            renderManualTeamMembers();
+        });
+    });
+
+    document.getElementById('manualAttendSubmitBtn').addEventListener('click', onManualAttendSubmit);
+
+    renderManualTeamMembers();
+}
+
+/** 선택된 탭의 회원 라디오 목록 렌더링 */
+function renderManualTeamMembers() {
+    const listEl = document.getElementById('manualMemberRadioList');
+    const pickRow = document.getElementById('manualTeamPickRow');
+    if (!listEl) return;
+
+    manualSelectedName = '';
+    manualPickedTeam = '';
+    if (pickRow) { pickRow.style.display = 'none'; pickRow.innerHTML = ''; }
+    updateManualSubmitState();
+
+    const list = manualUncheckedGroups[manualSelectedTeamTab] || [];
+    if (list.length === 0) {
+        listEl.innerHTML = '<p class="member-radio-empty">이 팀은 모두 출석했습니다.</p>';
+        return;
+    }
+
+    listEl.innerHTML = list.map(m => {
+        const safe = String(m.name).replace(/"/g, '&quot;');
+        return `<label class="member-radio-item">
+            <input type="radio" name="manualAttendMember" value="${safe}">
+            <span>${m.name}</span>
+        </label>`;
+    }).join('');
+
+    listEl.querySelectorAll('input[name="manualAttendMember"]').forEach(radio => {
+        radio.addEventListener('change', () => {
+            manualSelectedName = radio.value;
+            manualPickedTeam = '';
+            renderManualTeamPickRow();
+            updateManualSubmitState();
+        });
+    });
+}
+
+/** 미배정 탭에서 회원 선택 시, 그 사람만 팀을 한 번 골라주는 보조 영역 */
+function renderManualTeamPickRow() {
+    const pickRow = document.getElementById('manualTeamPickRow');
+    if (!pickRow) return;
+
+    if (manualSelectedTeamTab !== '' || !manualSelectedName) {
+        pickRow.style.display = 'none';
+        pickRow.innerHTML = '';
+        return;
+    }
+
+    pickRow.style.display = 'flex';
+    pickRow.innerHTML = `<span style="font-size:0.85em;color:#666;">미배정 회원 → 출석 팀 선택</span>` +
+        ['A', 'B', 'C'].map(t => `<button type="button" class="tbtn manual-team-pick" data-team="${t}">${t}</button>`).join('');
+
+    pickRow.querySelectorAll('.manual-team-pick').forEach(btn => {
+        btn.addEventListener('click', () => {
+            manualPickedTeam = btn.getAttribute('data-team');
+            pickRow.querySelectorAll('.manual-team-pick').forEach(b => b.classList.toggle('on', b === btn));
+            updateManualSubmitState();
+        });
+    });
+}
+
+function updateManualSubmitState() {
+    const submitBtn = document.getElementById('manualAttendSubmitBtn');
+    if (!submitBtn) return;
+    let ok = !!manualSelectedName;
+    if (manualSelectedTeamTab === '' && ok) ok = !!manualPickedTeam;
+    submitBtn.disabled = !ok;
+}
+
+function onManualAttendSubmit() {
+    if (!manualSelectedName) return;
+    const team = (manualSelectedTeamTab === '') ? manualPickedTeam : manualSelectedTeamTab;
+    if (!team) { alert('팀을 선택해주세요.'); return; }
+    if (confirm(`${manualSelectedName}님을 ${manualTargetDate}에 ${team}팀으로 출석 처리하시겠습니까?`)) {
+        processManualAttend(manualSelectedName, manualTargetDate, team, manualSeason);
+    }
 }
 
 /**
  * 수동 출석 처리
  */
-async function processManualAttend(name, targetDate) {
-    const teamSelect = document.getElementById(`team-${name}`);
-    const seasonSelect = document.getElementById(`season-${name}`);
-
-    const team = teamSelect.value;
-    const season = seasonSelect.value;
-
-    if (!team) {
-        alert('팀을 선택해주세요.');
-        return;
-    }
-
-    if (!confirm(`${name}님을 ${targetDate}에 ${team}팀 ${season}으로 출석 처리하시겠습니까?`)) {
-        return;
-    }
-
+async function processManualAttend(name, targetDate, team, season) {
     const messageEl = document.getElementById('manualAttendMessage');
+    const submitBtn = document.getElementById('manualAttendSubmitBtn');
 
     try {
+        if (submitBtn) submitBtn.disabled = true;
         messageEl.textContent = '⏳ 처리 중...';
         messageEl.className = 'message';
 
@@ -2362,18 +2437,20 @@ async function processManualAttend(name, targetDate) {
             messageEl.textContent = '✅ ' + (response.message || '출석이 처리되었습니다.');
             messageEl.className = 'message success';
 
-            // 미출석자 목록 새로고침
+            // 미출석자 목록 새로고침 (선택했던 팀 탭은 유지)
             setTimeout(() => {
                 loadUncheckedMembers();
             }, 1000);
         } else {
             messageEl.textContent = '❌ ' + (response.message || '출석 처리에 실패했습니다.');
             messageEl.className = 'message error';
+            if (submitBtn) submitBtn.disabled = false;
         }
     } catch (error) {
         messageEl.textContent = '❌ 오류 발생: ' + error;
         messageEl.className = 'message error';
         console.error('수동 출석 처리 오류:', error);
+        if (submitBtn) submitBtn.disabled = false;
     }
 }
 
