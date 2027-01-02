@@ -135,6 +135,14 @@ function doGet(e) {
       case 'manualAttend':
         return manualAttend(e.parameter, callback);
 
+      // 💡 관리자용 출석 현황 조회/수정/삭제
+      case 'getAttendanceRecordsByDate':
+        return getAttendanceRecordsByDate(e.parameter.date, callback);
+      case 'updateAttendanceRecord':
+        return updateAttendanceRecord(e.parameter, callback);
+      case 'deleteAttendanceRecord':
+        return deleteAttendanceRecord(e.parameter, callback);
+
       // 💡 출석 요청 관련
       case 'getRandomAttendees':
         return getRandomAttendees(e.parameter, callback);
@@ -2272,6 +2280,127 @@ function updateMemberForManualAttendance(name, team, season, year) {
   }
 
   Logger.log(`회원 정보 업데이트: ${name}`);
+}
+
+// ==================== 관리자용 출석 현황 조회/수정/삭제 ====================
+
+/**
+ * 특정 날짜의 출석 기록 전체를 행 번호와 함께 반환 (관리자 조회/수정/삭제용)
+ */
+function getAttendanceRecordsByDate(dateParam, callback) {
+  if (!dateParam) {
+    return createResponse(false, '날짜가 지정되지 않았습니다.', null, callback);
+  }
+
+  const year = parseInt(dateParam.substring(0, 4));
+  const sheet = getAttendanceSheet(year);
+  if (!sheet || sheet.getLastRow() <= 1) {
+    return createResponse(true, null, { records: [] }, callback);
+  }
+
+  const data = sheet.getDataRange().getValues();
+  const records = [];
+
+  for (let i = 1; i < data.length; i++) {
+    const rowDate = data[i][0];
+    if (!rowDate) continue;
+    const rowDateStr = Utilities.formatDate(new Date(rowDate), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+
+    if (rowDateStr === dateParam) {
+      records.push({
+        rowIndex: i + 1, // 시트 실제 행 번호 (1-based)
+        name: data[i][2],
+        team: data[i][3],
+        season: data[i][4],
+        time: data[i][5],
+        isLate: data[i][6] === '지각'
+      });
+    }
+  }
+
+  return createResponse(true, null, { records: records }, callback);
+}
+
+/**
+ * 출석 기록 한 건 수정 (팀 / 시즌 / 지각여부). 시간·출석수는 변경하지 않음.
+ * @param {object} data - { date, rowIndex, name, team, season, isLate }
+ */
+function updateAttendanceRecord(data, callback) {
+  try {
+    const { date, name } = data;
+    const rowIndex = parseInt(data.rowIndex, 10);
+    const team = String(data.team || '').trim();
+    const season = String(data.season || '').trim();
+    const isLate = (data.isLate === '1' || data.isLate === 'true' || data.isLate === true);
+
+    if (!date || !rowIndex) return createResponse(false, '필수 정보가 누락되었습니다.', null, callback);
+    if (!['A', 'B', 'C'].includes(team)) return createResponse(false, '올바른 팀을 선택해주세요.', null, callback);
+    if (!['상반기', '하반기'].includes(season)) return createResponse(false, '올바른 시즌을 선택해주세요.', null, callback);
+
+    const year = parseInt(date.substring(0, 4));
+    const sheet = getAttendanceSheet(year);
+    if (!sheet) return createResponse(false, '⚠️ 출석기록 시트가 없습니다.', null, callback);
+
+    const row = sheet.getRange(rowIndex, 1, 1, 7).getValues()[0];
+    const rowDateStr = row[0] ? Utilities.formatDate(new Date(row[0]), Session.getScriptTimeZone(), 'yyyy-MM-dd') : '';
+    if (rowDateStr !== date || String(row[2]).trim() !== String(name || '').trim()) {
+      return createResponse(false, '⚠️ 목록이 변경되었습니다. 다시 조회해주세요.', null, callback);
+    }
+
+    sheet.getRange(rowIndex, 4).setValue(team);       // 팀
+    sheet.getRange(rowIndex, 5).setValue(season);     // 시즌
+    sheet.getRange(rowIndex, 7).setValue(isLate ? '지각' : '정상'); // 지각여부
+
+    Logger.log(`출석기록 수정: ${name}, ${date}, row ${rowIndex} -> ${team}팀/${season}/${isLate ? '지각' : '정상'}`);
+    return createResponse(true, `✅ '${name}'님의 출석 기록이 수정되었습니다.`, null, callback);
+  } catch (e) {
+    Logger.log('출석기록 수정 오류: ' + e.toString());
+    return createResponse(false, '❌ 수정 중 오류: ' + e.toString(), null, callback);
+  }
+}
+
+/**
+ * 출석 기록 한 건 삭제. 해당 연도 회원의 출석수도 1 차감(0 미만으로는 내려가지 않음).
+ * @param {object} data - { date, rowIndex, name }
+ */
+function deleteAttendanceRecord(data, callback) {
+  try {
+    const { date, name } = data;
+    const rowIndex = parseInt(data.rowIndex, 10);
+    if (!date || !rowIndex) return createResponse(false, '필수 정보가 누락되었습니다.', null, callback);
+
+    const year = parseInt(date.substring(0, 4));
+    const sheet = getAttendanceSheet(year);
+    if (!sheet) return createResponse(false, '⚠️ 출석기록 시트가 없습니다.', null, callback);
+
+    const row = sheet.getRange(rowIndex, 1, 1, 7).getValues()[0];
+    const rowDateStr = row[0] ? Utilities.formatDate(new Date(row[0]), Session.getScriptTimeZone(), 'yyyy-MM-dd') : '';
+    if (rowDateStr !== date || String(row[2]).trim() !== String(name || '').trim()) {
+      return createResponse(false, '⚠️ 목록이 변경되었습니다. 다시 조회해주세요.', null, callback);
+    }
+
+    sheet.deleteRow(rowIndex);
+
+    // 회원의 해당 연도 출석수 1 차감 (0 미만으로 내려가지 않음)
+    const memberSheet = getMemberSheet(year);
+    if (memberSheet && memberSheet.getLastRow() > 1) {
+      const memberData = memberSheet.getDataRange().getValues();
+      for (let i = 1; i < memberData.length; i++) {
+        if (String(memberData[i][0]).trim() === String(name).trim()) {
+          const currentCount = memberData[i][4] || 0;
+          memberSheet.getRange(i + 1, 5).setValue(Math.max(0, currentCount - 1));
+          break;
+        }
+      }
+      CacheService.getScriptCache().remove(`ALL_MEMBERS_DATA_${year}`);
+    }
+
+    Logger.log(`출석기록 삭제: ${name}, ${date}, row ${rowIndex}`);
+    return createResponse(true, `✅ '${name}'님의 출석 기록이 삭제되었습니다.`, null, callback);
+  } catch (e) {
+    Logger.log('출석기록 삭제 오류: ' + e.toString());
+    return createResponse(false, '❌ 삭제 중 오류: ' + e.toString(), null, callback);
+  }
 }
 
 // ==================== 출석 요청 관리 ====================

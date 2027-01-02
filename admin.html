@@ -7,7 +7,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="theme-color" content="#667eea">
     <title>관리자 페이지 - 청라FS </title>
-    <link rel="stylesheet" href="css/style.css?v=20260703b">
+    <link rel="stylesheet" href="css/style.css?v=20260703c">
     <script type="text/javascript" src="//dapi.kakao.com/v2/maps/sdk.js?appkey=ba33aab3a17f53b23105c96b7618df35&libraries=services"></script>
 </head>
 <body>
@@ -107,6 +107,21 @@
                         </div>
 
                         <div id="manualAttendMessage" class="message"></div>
+                    </div>
+                </details>
+
+                <!-- 출석 현황 조회/수정/삭제 -->
+                <details class="admin-acc">
+                    <summary>📅 출석 현황</summary>
+                    <div class="admin-acc-body">
+                        <div style="margin: 0 0 12px 0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <label for="attendanceViewDate" style="color:#666;">날짜</label>
+                            <input type="date" id="attendanceViewDate">
+                            <button id="loadAttendanceViewBtn" class="btn-secondary" style="padding: 6px 12px; font-size: 0.9em;">🔄 조회</button>
+                        </div>
+                        <div id="attendanceViewArea">
+                            <p class="text-secondary">날짜를 선택하고 조회 버튼을 눌러주세요.</p>
+                        </div>
                     </div>
                 </details>
 
@@ -878,9 +893,9 @@
     </style>
 
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-    <script src="js/unregister-sw.js?v=20260703b"></script>
-    <script src="js/cache.js?v=20260703b"></script>
-    <script src="js/config.js?v=20260703b"></script>
-    <script src="js/admin.js?v=20260703b"></script>
+    <script src="js/unregister-sw.js?v=20260703c"></script>
+    <script src="js/cache.js?v=20260703c"></script>
+    <script src="js/config.js?v=20260703c"></script>
+    <script src="js/admin.js?v=20260703c"></script>
 </body>
 </html>
