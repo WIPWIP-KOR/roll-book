@@ -2151,6 +2151,16 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshRequestsBtn.addEventListener('click', loadAttendanceRequests);
     }
 
+    // 출석 현황 조회/수정/삭제 이벤트 리스너
+    const attendanceViewDateEl = document.getElementById('attendanceViewDate');
+    if (attendanceViewDateEl && !attendanceViewDateEl.value) {
+        attendanceViewDateEl.value = new Date().toISOString().split('T')[0];
+    }
+    const loadAttendanceViewBtn = document.getElementById('loadAttendanceViewBtn');
+    if (loadAttendanceViewBtn) {
+        loadAttendanceViewBtn.addEventListener('click', loadAttendanceView);
+    }
+
     // 우승팀 관련 이벤트 리스너
     const loadWinnerBtn = document.getElementById('loadWinnerBtn');
     if (loadWinnerBtn) {
@@ -2476,6 +2486,159 @@ async function processManualAttend(items, targetDate, season) {
     setTimeout(() => {
         loadUncheckedMembers();
     }, 1000);
+}
+
+// ==================== 출석 현황 조회/수정/삭제 ====================
+
+let attendanceViewRecords = [];
+let attendanceViewDate = '';
+let attendanceViewEditingRow = null; // 현재 수정 중인 행 번호(rowIndex), 없으면 null
+
+/** 선택한 날짜의 출석 기록 조회 */
+async function loadAttendanceView() {
+    const dateEl = document.getElementById('attendanceViewDate');
+    const date = dateEl ? dateEl.value : '';
+    const area = document.getElementById('attendanceViewArea');
+    if (!date) { alert('날짜를 선택해주세요.'); return; }
+
+    attendanceViewDate = date;
+    attendanceViewEditingRow = null;
+    area.innerHTML = '<p class="text-secondary">⏳ 불러오는 중...</p>';
+
+    try {
+        const response = await requestGas('getAttendanceRecordsByDate', { date: date });
+        if (response.success) {
+            attendanceViewRecords = response.records || [];
+            renderAttendanceView();
+        } else {
+            area.innerHTML = `<p class="text-danger">❌ ${response.message || '조회에 실패했습니다.'}</p>`;
+        }
+    } catch (e) {
+        area.innerHTML = `<p class="text-danger">❌ 오류 발생: ${e}</p>`;
+        console.error('출석 현황 조회 오류:', e);
+    }
+}
+
+/** 조회된 출석 기록 목록 렌더링 (가나다순) */
+function renderAttendanceView() {
+    const area = document.getElementById('attendanceViewArea');
+    if (!area) return;
+
+    if (attendanceViewRecords.length === 0) {
+        area.innerHTML = '<p class="text-secondary">해당 날짜에 출석 기록이 없습니다.</p>';
+        return;
+    }
+
+    const sorted = [...attendanceViewRecords].sort((a, b) => String(a.name).localeCompare(String(b.name), 'ko'));
+    area.innerHTML = sorted.map(r =>
+        (attendanceViewEditingRow === r.rowIndex) ? renderAttendanceEditRow(r) : renderAttendanceViewRow(r)
+    ).join('');
+
+    area.querySelectorAll('.attview-edit-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            attendanceViewEditingRow = parseInt(btn.getAttribute('data-row'), 10);
+            renderAttendanceView();
+        });
+    });
+    area.querySelectorAll('.attview-cancel-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            attendanceViewEditingRow = null;
+            renderAttendanceView();
+        });
+    });
+    area.querySelectorAll('.attview-save-btn').forEach(btn => {
+        btn.addEventListener('click', () => onAttendanceEditSave(parseInt(btn.getAttribute('data-row'), 10)));
+    });
+    area.querySelectorAll('.attview-delete-btn').forEach(btn => {
+        btn.addEventListener('click', () => onAttendanceDelete(parseInt(btn.getAttribute('data-row'), 10)));
+    });
+}
+
+function renderAttendanceViewRow(r) {
+    const lateBadge = r.isLate
+        ? '<span style="color:#f44336;font-weight:700;">지각</span>'
+        : '<span style="color:#4caf50;font-weight:700;">정상</span>';
+    return `
+        <div class="tassign-row" style="font-size:0.9em;padding:6px 4px;">
+            <span class="tassign-name" style="min-width:4em;">${r.name}</span>
+            <span style="color:#667eea;font-weight:600;">${r.team || '-'}팀</span>
+            <span style="color:#888;">${r.season || '-'}</span>
+            <span style="color:#888;">${r.time || '-'}</span>
+            ${lateBadge}
+            <span class="tassign-btns" style="margin-left:auto;">
+                <button type="button" class="tbtn attview-edit-btn" data-row="${r.rowIndex}">✏️</button>
+                <button type="button" class="tbtn attview-delete-btn" data-row="${r.rowIndex}">🗑</button>
+            </span>
+        </div>`;
+}
+
+function renderAttendanceEditRow(r) {
+    const teamOpts = ['A', 'B', 'C'].map(t => `<option value="${t}" ${r.team === t ? 'selected' : ''}>${t}팀</option>`).join('');
+    const seasonOpts = ['상반기', '하반기'].map(s => `<option value="${s}" ${r.season === s ? 'selected' : ''}>${s}</option>`).join('');
+    return `
+        <div class="tassign-row" style="font-size:0.9em;padding:6px 4px;background:#eef1ff;">
+            <span class="tassign-name" style="min-width:4em;">${r.name}</span>
+            <select id="attview-team-${r.rowIndex}" style="min-width:56px;padding:1px 3px;font-size:0.85em;border:1px solid #ccc;border-radius:5px;">${teamOpts}</select>
+            <select id="attview-season-${r.rowIndex}" style="min-width:66px;padding:1px 3px;font-size:0.85em;border:1px solid #ccc;border-radius:5px;">${seasonOpts}</select>
+            <select id="attview-late-${r.rowIndex}" style="min-width:56px;padding:1px 3px;font-size:0.85em;border:1px solid #ccc;border-radius:5px;">
+                <option value="0" ${!r.isLate ? 'selected' : ''}>정상</option>
+                <option value="1" ${r.isLate ? 'selected' : ''}>지각</option>
+            </select>
+            <span class="tassign-btns" style="margin-left:auto;">
+                <button type="button" class="tbtn attview-save-btn" data-row="${r.rowIndex}">저장</button>
+                <button type="button" class="tbtn attview-cancel-btn" data-row="${r.rowIndex}">취소</button>
+            </span>
+        </div>`;
+}
+
+async function onAttendanceEditSave(rowIndex) {
+    const record = attendanceViewRecords.find(r => r.rowIndex === rowIndex);
+    if (!record) return;
+
+    const team = document.getElementById(`attview-team-${rowIndex}`).value;
+    const season = document.getElementById(`attview-season-${rowIndex}`).value;
+    const isLate = document.getElementById(`attview-late-${rowIndex}`).value;
+
+    try {
+        const response = await requestGas('updateAttendanceRecord', {
+            date: attendanceViewDate,
+            rowIndex: rowIndex,
+            name: record.name,
+            team: team,
+            season: season,
+            isLate: isLate
+        });
+        if (response.success) {
+            loadAttendanceView();
+        } else {
+            alert('수정 실패: ' + (response.message || '오류가 발생했습니다.'));
+        }
+    } catch (e) {
+        alert('수정 중 오류 발생: ' + e);
+        console.error('출석기록 수정 오류:', e);
+    }
+}
+
+async function onAttendanceDelete(rowIndex) {
+    const record = attendanceViewRecords.find(r => r.rowIndex === rowIndex);
+    if (!record) return;
+    if (!confirm(`${record.name}님의 ${attendanceViewDate} 출석 기록을 삭제하시겠습니까?\n(해당 회원의 총 출석수도 1회 차감됩니다)`)) return;
+
+    try {
+        const response = await requestGas('deleteAttendanceRecord', {
+            date: attendanceViewDate,
+            rowIndex: rowIndex,
+            name: record.name
+        });
+        if (response.success) {
+            loadAttendanceView();
+        } else {
+            alert('삭제 실패: ' + (response.message || '오류가 발생했습니다.'));
+        }
+    } catch (e) {
+        alert('삭제 중 오류 발생: ' + e);
+        console.error('출석기록 삭제 오류:', e);
+    }
 }
 
 // ==================== 출석 요청 관리 ====================
